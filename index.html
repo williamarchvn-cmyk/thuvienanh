@@ -146,6 +146,21 @@ body.selecting .thumb{cursor:pointer}
 .card.selected .thumb img{transform:scale(.96);border-radius:12px}
 .thumb img{transition:opacity .35s,transform .15s}
 .foot{height:30px;display:flex;justify-content:flex-end;align-items:center}
+/* Nút tải ảnh nhanh (v1.5.1): góc dưới phải, chéo đối diện nút chọn ở góc trên trái → khó bấm nhầm.
+   Máy tính: 40px, hiện khi rê chuột. Điện thoại: luôn hiện, vùng chạm 48px. Đang tải: vòng xoay; xong: dấu tích. */
+.dl{position:absolute;right:10px;bottom:10px;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:#fff;background:rgba(17,17,17,.6);-webkit-backdrop-filter:blur(10px) saturate(140%);backdrop-filter:blur(10px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.25),0 4px 12px rgba(0,0,0,.22);opacity:0;transition:opacity .15s,background .15s,transform .12s;z-index:2}
+.dl::before{content:"";position:absolute;inset:-4px;border-radius:50%}
+.dl:hover{background:rgba(17,17,17,.86)}
+.dl:active{transform:scale(.9)}
+.dl:focus-visible{opacity:1;outline:2px solid #fff;outline-offset:2px}
+.dl.busy,.dl.done{opacity:1;pointer-events:none}
+.dl.busy svg{visibility:hidden}
+.dl.busy::after{content:"";position:absolute;width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;animation:spin .8s linear infinite}
+.dl.done{background:#1f9d55}
+@media (hover:hover){.card:hover .dl{opacity:1}}
+@media (hover:none){.dl{opacity:1;width:36px;height:36px;right:8px;bottom:8px}.dl::before{inset:-6px}}
+body.selecting .dl,.grid.sorting .card .dl,.card.uploading .dl,.card.error .dl{display:none}
+@media (prefers-reduced-motion:reduce){.dl.busy::after{animation-duration:2s}}
 .more{width:36px;height:26px;border-radius:13px;display:grid;place-items:center;color:#333}
 .more:hover{background:var(--chip)}
 .up{position:absolute;inset:0;display:none;flex-direction:column;justify-content:flex-end;gap:6px;padding:10px;background:rgba(255,255,255,.5);z-index:3;font-size:12px;font-weight:600}
@@ -468,7 +483,7 @@ body.selecting .toasts{bottom:88px}
 
 <script>
 /* =========================================================================
-   THƯ VIỆN ẢNH — v1.5.0
+   THƯ VIỆN ẢNH — v1.5.1
    Chưa điền SUPABASE_URL/KEY trong CONFIG → tự chạy dữ liệu giả lập.
    - Toàn bộ dữ liệu đi qua đối tượng `api`. Giai đoạn backend chỉ cần viết lại
      các hàm trong `api` bằng Supabase (cùng tên, cùng dữ liệu vào/ra).
@@ -1035,7 +1050,7 @@ const cardEls = new Map();   // id -> phần tử thẻ ảnh (dùng lại giữ
 function createCard(p) {
   const el = document.createElement('div');
   el.className = 'card fresh'; el.dataset.id = p.id;
-  el.innerHTML = `<div class="thumb" style="background:${softColor(p.id)}"><img alt="" loading="lazy" decoding="async" draggable="false"><button class="chk" aria-label="Chọn ảnh">${icon('check', 16)}</button><button class="qa">Lưu vào album</button><div class="up"><span class="up-txt"></span><div class="up-bar"><i></i></div></div></div><div class="foot"><button class="more" aria-label="Tùy chọn">${icon('more', 20)}</button></div>`;
+  el.innerHTML = `<div class="thumb" style="background:${softColor(p.id)}"><img alt="" loading="lazy" decoding="async" draggable="false"><button class="chk" aria-label="Chọn ảnh">${icon('check', 16)}</button><button class="qa">Lưu vào album</button><button class="dl" aria-label="Tải ảnh về máy">${icon('download', 18)}</button><div class="up"><span class="up-txt"></span><div class="up-bar"><i></i></div></div></div><div class="foot"><button class="more" aria-label="Tùy chọn">${icon('more', 20)}</button></div>`;
   const img = el.querySelector('img');
   img.onload = () => img.classList.add('loaded');
   img.onerror = () => { if (!img.dataset.fb) { img.dataset.fb = '1'; img.src = fallbackImg(p); } };
@@ -1045,6 +1060,7 @@ function updateCard(el, p) {
   const img = el.querySelector('img'); const src = photoUrl(p, 'thumb');
   if (img.dataset.src !== src) { img.dataset.src = src; delete img.dataset.fb; img.classList.remove('loaded'); img.src = src; }
   el.classList.toggle('selected', S.selected.has(p.id));
+  const dl = el.querySelector('.dl'), tip = `Tải ảnh về máy (.${origFmt(p)})`; if (dl.title !== tip) { dl.title = tip; dl.setAttribute('aria-label', tip); }
   el.classList.toggle('uploading', p._status === 'uploading');
   el.classList.toggle('error', p._status === 'error');
   if (p._status === 'uploading') {
@@ -1139,6 +1155,7 @@ function bindGridEvents(root, grid) {
     if (e.target.closest('.chk')) return toggleSelect(id);
     if (S.selecting) return toggleSelect(id);
     if (e.target.closest('.qa')) return addToAlbumFlow([id]);
+    if (e.target.closest('.dl')) return quickDownload(e.target.closest('.dl'), id);
     openViewer(id);
   });
 }
@@ -1540,7 +1557,7 @@ function mountSettings() {
     <div class="set-row"><button class="btn" data-act="mock500">Thêm 500 ảnh mẫu</button><button class="btn" data-act="mockremote">Giả lập ảnh mới từ thiết bị khác</button><button class="btn" data-act="mockreset">Đặt lại dữ liệu mẫu</button></div>
     <label class="switch"><input type="checkbox" id="mFail"> Giả lập lỗi tải lên (30% ảnh bị lỗi)</label>
     <label class="switch"><input type="checkbox" id="mFull"> Giả lập kho gần đầy (+900 MB)</label></div>` : ''}
-  <div class="sub" style="margin-top:20px">Thư viện ảnh · ${CONFIG.USE_MOCK ? 'v1.0 · đang chạy dữ liệu giả lập (chưa điền Supabase)' : 'v1.5.0 · Supabase'}</div>`;
+  <div class="sub" style="margin-top:20px">Thư viện ảnh · ${CONFIG.USE_MOCK ? 'v1.0 · đang chạy dữ liệu giả lập (chưa điền Supabase)' : 'v1.5.1 · Supabase'}</div>`;
   if (CONFIG.USE_MOCK) {
     const f = $('#mFail'), u = $('#mFull');
     f.checked = mockFlags.failRate > 0; u.checked = S.extraBytes > 0;
@@ -1882,16 +1899,27 @@ async function convertImage(blob, fmt) {
   c.width = c.height = 0;   // trả bộ nhớ ngay
   return out;
 }
-async function downloadPhoto(id, fmt) {
+async function downloadPhoto(id, fmt, quiet) {
   const p = S.photos.get(id); if (!p) return;
   fmt = DL_FMT[fmt] ? fmt : origFmt(p);
   const base = (p.original_name ? p.original_name.replace(/\.[^.]+$/, '') : 'anh-' + id.slice(0, 8)).replace(/[\\/:*?"<>|]/g, '_') || 'anh-' + id.slice(0, 8);
-  const wait = toast(`Đang chuẩn bị ảnh ${DL_FMT[fmt].label}…`, { ms: 30000 });
+  const wait = quiet ? { remove() {} } : toast(`Đang chuẩn bị ảnh ${DL_FMT[fmt].label}…`, { ms: 30000 });
   let blob;
   try { const r = await fetch(photoUrl(p, 'full')); if (!r.ok) throw new Error(r.status); blob = await r.blob(); }
   catch { wait.remove(); return toast('Không tải được ảnh, kiểm tra mạng rồi thử lại.', { ms: 5000 }); }
-  try { saveBlob(await convertImage(blob, fmt), `${base}.${fmt}`); wait.remove(); }
+  try { saveBlob(await convertImage(blob, fmt), `${base}.${fmt}`); wait.remove(); return true; }
   catch { wait.remove(); saveBlob(blob, `${base}.webp`); toast(`Máy này không chuyển được sang ${DL_FMT[fmt].label}, đã tải bản WebP.`, { ms: 6000 }); }
+}
+
+/* Nút tải nhanh trên thẻ ảnh: 1 chạm tải đúng định dạng gốc, nút tự báo trạng thái */
+async function quickDownload(btn, id) {
+  if (btn.classList.contains('busy')) return;
+  btn.classList.add('busy');
+  const ok = await downloadPhoto(id, null, true);
+  btn.classList.remove('busy');
+  if (!ok) return;
+  btn.classList.add('done'); btn.innerHTML = icon('check', 18);
+  setTimeout(() => { btn.classList.remove('done'); btn.innerHTML = icon('download', 18); }, 1400);
 }
 
 /* ----- Sao lưu .zip (P3) ----- */
