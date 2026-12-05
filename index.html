@@ -468,7 +468,7 @@ body.selecting .toasts{bottom:88px}
 
 <script>
 /* =========================================================================
-   THƯ VIỆN ẢNH — v1.4.0
+   THƯ VIỆN ẢNH — v1.5.0
    Chưa điền SUPABASE_URL/KEY trong CONFIG → tự chạy dữ liệu giả lập.
    - Toàn bộ dữ liệu đi qua đối tượng `api`. Giai đoạn backend chỉ cần viết lại
      các hàm trong `api` bằng Supabase (cùng tên, cùng dữ liệu vào/ra).
@@ -1540,7 +1540,7 @@ function mountSettings() {
     <div class="set-row"><button class="btn" data-act="mock500">Thêm 500 ảnh mẫu</button><button class="btn" data-act="mockremote">Giả lập ảnh mới từ thiết bị khác</button><button class="btn" data-act="mockreset">Đặt lại dữ liệu mẫu</button></div>
     <label class="switch"><input type="checkbox" id="mFail"> Giả lập lỗi tải lên (30% ảnh bị lỗi)</label>
     <label class="switch"><input type="checkbox" id="mFull"> Giả lập kho gần đầy (+900 MB)</label></div>` : ''}
-  <div class="sub" style="margin-top:20px">Thư viện ảnh · ${CONFIG.USE_MOCK ? 'v1.0 · đang chạy dữ liệu giả lập (chưa điền Supabase)' : 'v1.4.0 · Supabase'}</div>`;
+  <div class="sub" style="margin-top:20px">Thư viện ảnh · ${CONFIG.USE_MOCK ? 'v1.0 · đang chạy dữ liệu giả lập (chưa điền Supabase)' : 'v1.5.0 · Supabase'}</div>`;
   if (CONFIG.USE_MOCK) {
     const f = $('#mFail'), u = $('#mFull');
     f.checked = mockFlags.failRate > 0; u.checked = S.extraBytes > 0;
@@ -1752,7 +1752,7 @@ function cardMenu(id) {
       { icon: 'up', label: 'Đưa lên đầu', run: () => moveEdgeAll(id, 'top') },
       { icon: 'down', label: 'Đưa xuống cuối', run: () => moveEdgeAll(id, 'bottom') },
     ] : []),
-    { icon: 'download', label: 'Tải về máy', run: () => downloadPhoto(id) },
+    ...photoDlItems(id),
     { icon: 'select', label: 'Chọn nhiều ảnh', run: () => enterSelect(id) },
     '-',
     { icon: 'trash', label: 'Xóa ảnh', danger: true, run: () => deleteFlow([id]) },
@@ -1851,15 +1851,47 @@ function deleteFlow(ids) {
 function flushDeletes() { for (const [, t] of pendingTimers) { clearTimeout(t.timer); t.commit(); } }
 window.addEventListener('pagehide', flushDeletes);
 
-async function downloadPhoto(id) {
+/* ----- Tải ảnh về máy dạng JPG / PNG (v1.5.0) -----
+   Kho chỉ giữ bản WebP (cạnh dài ≤2000px), nên lúc tải về ảnh được chuyển sang JPG hoặc PNG ngay trên máy.
+   Định dạng mặc định theo đuôi tên file gốc: png/gif/bmp → PNG, còn lại (jpg, heic, webp, ảnh dán…) → JPG. */
+const DL_FMT = { jpg: { mime: 'image/jpeg', label: 'JPG' }, png: { mime: 'image/png', label: 'PNG' } };
+const origFmt = p => (/^(png|gif|bmp)$/.test(extOf(p?.original_name)) ? 'png' : 'jpg');
+function photoDlItems(id) {
+  const p = S.photos.get(id), f = origFmt(p), other = f === 'jpg' ? 'png' : 'jpg';
+  return [
+    { icon: 'download', label: `Tải về máy (.${f})`, run: () => downloadPhoto(id, f) },
+    { icon: 'image', label: `Tải dạng ${DL_FMT[other].label} (.${other})`, run: () => downloadPhoto(id, other) },
+  ];
+}
+function saveBlob(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+/* Đọc ảnh WebP rồi vẽ lại sang JPG/PNG. JPG không có nền trong suốt nên phủ nền trắng trước */
+async function convertImage(blob, fmt) {
+  let src, tmp = '';
+  try { src = await createImageBitmap(blob); }
+  catch { tmp = URL.createObjectURL(blob); src = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = tmp; }); }
+  const w = src.width || src.naturalWidth, h = src.height || src.naturalHeight;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  if (fmt === 'jpg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); }
+  ctx.drawImage(src, 0, 0, w, h); src.close?.(); if (tmp) URL.revokeObjectURL(tmp);
+  const out = await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('Không chuyển được ảnh')), DL_FMT[fmt].mime, .95));
+  c.width = c.height = 0;   // trả bộ nhớ ngay
+  return out;
+}
+async function downloadPhoto(id, fmt) {
   const p = S.photos.get(id); if (!p) return;
-  const url = photoUrl(p, 'full');
-  const name = (p.original_name ? p.original_name.replace(/\.[^.]+$/, '') : 'anh-' + id.slice(0, 8)) + '.webp';
-  try {
-    const blob = await (await fetch(url)).blob();
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  } catch { window.open(url, '_blank'); }
+  fmt = DL_FMT[fmt] ? fmt : origFmt(p);
+  const base = (p.original_name ? p.original_name.replace(/\.[^.]+$/, '') : 'anh-' + id.slice(0, 8)).replace(/[\\/:*?"<>|]/g, '_') || 'anh-' + id.slice(0, 8);
+  const wait = toast(`Đang chuẩn bị ảnh ${DL_FMT[fmt].label}…`, { ms: 30000 });
+  let blob;
+  try { const r = await fetch(photoUrl(p, 'full')); if (!r.ok) throw new Error(r.status); blob = await r.blob(); }
+  catch { wait.remove(); return toast('Không tải được ảnh, kiểm tra mạng rồi thử lại.', { ms: 5000 }); }
+  try { saveBlob(await convertImage(blob, fmt), `${base}.${fmt}`); wait.remove(); }
+  catch { wait.remove(); saveBlob(blob, `${base}.webp`); toast(`Máy này không chuyển được sang ${DL_FMT[fmt].label}, đã tải bản WebP.`, { ms: 6000 }); }
 }
 
 /* ----- Sao lưu .zip (P3) ----- */
@@ -1973,7 +2005,7 @@ function renderViewer(keepImage) {
   <div class="v-panel" id="vPanel" role="dialog" aria-label="Thông tin ảnh">
     <div class="v-actions">
       <button class="btn" data-v="album">${icon('albumAdd', 18)} Thêm vào album</button>
-      <button class="btn icon" data-v="download" title="Tải về máy" aria-label="Tải về máy">${icon('download', 18)}</button>
+      <button class="btn icon" data-v="download" title="Tải ảnh về máy (JPG / PNG)" aria-label="Tải ảnh về máy">${icon('download', 18)}</button>
       <button class="btn icon danger" data-v="delete" title="Xóa ảnh" aria-label="Xóa ảnh">${icon('trash', 18)}</button>
       <button class="btn icon v-hide" data-v="info-hide" title="Ẩn thông tin" aria-label="Ẩn thông tin">${icon('x', 18)}</button>
     </div>
@@ -2077,7 +2109,7 @@ function bindViewerInputs(id) {
     if (t.dataset.v === 'zoom-out') return zoomStep(1 / 1.5);
     if (t.dataset.v === 'zoom-reset') return zoomReset();
     if (t.dataset.v === 'album') return addToAlbumFlow([id]);
-    if (t.dataset.v === 'download') return downloadPhoto(id);
+    if (t.dataset.v === 'download') return openMenu(t, photoDlItems(id));
     if (t.dataset.v === 'delete') return deleteFlow([id]);
     if (t.dataset.rmtag) { savePhoto(id, { tags: p.tags.filter(x => x !== t.dataset.rmtag) }); return renderVTags(); }
     if (t.dataset.addtag) return addTag(t.dataset.addtag);
